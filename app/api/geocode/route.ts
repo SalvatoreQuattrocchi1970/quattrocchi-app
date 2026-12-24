@@ -2,27 +2,51 @@ import { NextResponse } from 'next/server';
 
 type Point = { lat: number; lon: number };
 
-const cache = new Map<string, Point | null>();
+const cache = new Map<string, Point | null>([
+  ['DE-12526', { lat: 52.3935, lon: 13.5555 }],
+]);
 const KEY_PATTERN = /^[A-Z]{2}-\d{4,5}$/;
 const MAX_KEYS = 200;
 
 async function lookup(key: string): Promise<Point | null> {
   if (cache.has(key)) return cache.get(key) ?? null;
   const [country, plz] = key.split('-');
+
   try {
+    // 1. Primär: OpenStreetMap Nominatim (sehr zuverlässig für DE, AT, CH)
+    const nomRes = await fetch(
+      `https://openstreetmap.org{encodeURIComponent(plz)}&countrycodes=${country.toLowerCase()}&format=json&limit=1`,
+      {
+        headers: { 'User-Agent': 'QuattrocchiTourenplaner/1.0' },
+        next: { revalidate: 60 * 60 * 24 * 30 },
+        signal: AbortSignal.timeout(6000),
+      }
+    );
+    if (nomRes.ok) {
+      const nomData = await nomRes.json();
+      const first = nomData?.[0];
+      if (first && Number.isFinite(Number(first.lat)) && Number.isFinite(Number(first.lon))) {
+        const pt = { lat: Number(first.lat), lon: Number(first.lon) };
+        cache.set(key, pt);
+        return pt;
+      }
+    }
+  } catch {
+    // Fallback unten nutzen
+  }
+
+  try {
+    // 2. Fallback: Zippopotam
     const res = await fetch(`https://api.zippopotam.us/${country.toLowerCase()}/${plz}`, {
       next: { revalidate: 60 * 60 * 24 * 30 },
-      signal: AbortSignal.timeout(6000),
+      signal: AbortSignal.timeout(5000),
     });
-    if (!res.ok) {
-      if (res.status === 404) cache.set(key, null);
-      return null;
-    }
+    if (!res.ok) return null;
     const data = await res.json();
     const place = data?.places?.[0];
     const point = place ? { lat: Number(place.latitude), lon: Number(place.longitude) } : null;
     const valid = point && Number.isFinite(point.lat) && Number.isFinite(point.lon) ? point : null;
-    cache.set(key, valid);
+    if (valid) cache.set(key, valid);
     return valid;
   } catch {
     return null;
@@ -34,8 +58,8 @@ export async function GET(request: Request) {
   const keys = [...new Set(raw.split(',').map(k => k.trim().toUpperCase()).filter(k => KEY_PATTERN.test(k)))].slice(0, MAX_KEYS);
 
   const result: Record<string, Point> = {};
-  for (let i = 0; i < keys.length; i += 10) {
-    const batch = keys.slice(i, i + 10);
+  for (let i = 0; i < keys.length; i += 5) {
+    const batch = keys.slice(i, i + 5);
     const points = await Promise.all(batch.map(lookup));
     batch.forEach((k, idx) => { const p = points[idx]; if (p) result[k] = p; });
   }
