@@ -55,6 +55,15 @@ export interface ChainTour {
   endsAt: string;
 }
 
+function field(o: any, ...keys: string[]): string {
+  for (const k of keys) {
+    if (o && o[k] !== undefined && o[k] !== null && String(o[k]).trim() !== '') {
+      return String(o[k]).trim();
+    }
+  }
+  return '';
+}
+
 export function normalizeCountry(country: string | null | undefined, postalCode: string): string {
   const c = (country || '').trim().toLowerCase();
   if (['ch', 'che', 'schweiz', 'switzerland', 'suisse', 'svizzera'].includes(c)) return 'CH';
@@ -96,7 +105,20 @@ export function estimateTransit(a: GeoPoint, b: GeoPoint): Transit {
   };
 }
 
-interface GeoOrder { order: RawOrder; pickup: GeoPoint; delivery: GeoPoint; driveKm: number; driveMin: number }
+interface GeoOrder {
+  order: RawOrder;
+  pickup: GeoPoint;
+  delivery: GeoPoint;
+  driveKm: number;
+  driveMin: number;
+  pPlz: string;
+  pCity: string;
+  dPlz: string;
+  dCity: string;
+  pStart: string;
+  dEnd: string;
+  rev: number;
+}
 
 const MIN = 60_000;
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -109,35 +131,37 @@ function scheduleChain(chain: GeoOrder[]): ChainTour | null {
   let transitKm = 0;
   let vehicleKm = 0;
 
-  const firstPickupAt = new Date(chain[0].order.pickup_window_start).getTime();
+  const firstPickupAt = new Date(chain[0].pStart).getTime();
   if (Number.isNaN(firstPickupAt)) return null;
 
   const hin = estimateTransit(BASE.point, chain[0].pickup);
   const tourStart = firstPickupAt - hin.minutes * MIN;
-  steps.push({ kind: 'hin', mode: hin.mode, label: `${BASE.label} → ${chain[0].order.pickup_postal_code} ${chain[0].order.pickup_city}`, start: iso(tourStart), end: iso(firstPickupAt), km: round2(hin.km), costEur: round2(hin.costEur) });
+  steps.push({ kind: 'hin', mode: hin.mode, label: `${BASE.label} → ${chain[0].pPlz} ${chain[0].pCity}`, start: iso(tourStart), end: iso(firstPickupAt), km: round2(hin.km), costEur: round2(hin.costEur) });
   ticket += hin.costEur;
   transitKm += hin.km;
 
   let clock = firstPickupAt;
   for (let i = 0; i < chain.length; i++) {
     const g = chain[i];
-    const earliest = new Date(g.order.pickup_window_start).getTime();
+    const earliest = new Date(g.pStart).getTime();
     if (Number.isNaN(earliest)) return null;
     if (clock < earliest) {
-      steps.push({ kind: 'warten', mode: 'Wartezeit', label: `Warten in ${g.order.pickup_city} bis Abholfenster`, start: iso(clock), end: iso(earliest), km: 0, costEur: 0 });
+      steps.push({ kind: 'warten', mode: 'Wartezeit', label: `Warten in ${g.pCity} bis Abholfenster`, start: iso(clock), end: iso(earliest), km: 0, costEur: 0 });
       clock = earliest;
     }
 
     const driveStart = clock + r.handoverBufferMin * MIN;
     const driveEnd = driveStart + g.driveMin * MIN;
-    const deadline = new Date(g.order.delivery_window_end).getTime();
+    const deadline = g.dEnd ? new Date(g.dEnd).getTime() : Number.NaN;
     if (!Number.isNaN(deadline) && deadline > earliest && driveEnd > deadline + 120 * MIN) return null;
 
-    const vehicle = [g.order.vehicle_make, g.order.vehicle_model].filter(Boolean).join(' ');
+    const make = field(g.order, 'vehicle_make', 'Marke', 'Fahrzeugmarke');
+    const model = field(g.order, 'vehicle_model', 'Modell', 'Fahrzeugmodell');
+    const vehicle = [make, model].filter(Boolean).join(' ');
     steps.push({
       kind: 'auftrag',
       mode: 'Überführung',
-      label: `Auftrag ${i + 1}${vehicle ? ` (${vehicle})` : ''}: ${g.order.pickup_postal_code} ${g.order.pickup_city} → ${g.order.delivery_postal_code} ${g.order.delivery_city}`,
+      label: `Auftrag ${i + 1}${vehicle ? ` (${vehicle})` : ''}: ${g.pPlz} ${g.pCity} → ${g.dPlz} ${g.dCity}`,
       start: iso(clock),
       end: iso(driveEnd + r.handoverBufferMin * MIN),
       km: round2(g.driveKm),
@@ -151,7 +175,7 @@ function scheduleChain(chain: GeoOrder[]): ChainTour | null {
     if (next) {
       const t = estimateTransit(g.delivery, next.pickup);
       if (t.minutes > r.maxConnectionTransferMin) return null;
-      steps.push({ kind: 'transfer', mode: t.mode, label: `Transfer ${g.order.delivery_city} → ${next.order.pickup_city}`, start: iso(clock), end: iso(clock + t.minutes * MIN), km: round2(t.km), costEur: round2(t.costEur) });
+      steps.push({ kind: 'transfer', mode: t.mode, label: `Transfer ${g.dCity} → ${next.pCity}`, start: iso(clock), end: iso(clock + t.minutes * MIN), km: round2(t.km), costEur: round2(t.costEur) });
       ticket += t.costEur;
       transitKm += t.km;
       clock += t.minutes * MIN;
@@ -161,17 +185,17 @@ function scheduleChain(chain: GeoOrder[]): ChainTour | null {
   const last = chain[chain.length - 1];
   const rueck = estimateTransit(last.delivery, BASE.point);
   const tourEnd = clock + rueck.minutes * MIN;
-  steps.push({ kind: 'rueck', mode: rueck.mode, label: `${last.order.delivery_postal_code} ${last.order.delivery_city} → ${BASE.label}`, start: iso(clock), end: iso(tourEnd), km: round2(rueck.km), costEur: round2(rueck.costEur) });
+  steps.push({ kind: 'rueck', mode: rueck.mode, label: `${last.dPlz} ${last.dCity} → ${BASE.label}`, start: iso(clock), end: iso(tourEnd), km: round2(rueck.km), costEur: round2(rueck.costEur) });
   ticket += rueck.costEur;
   transitKm += rueck.km;
 
   const hours = (tourEnd - tourStart) / (60 * MIN);
   if (hours <= 0 || hours > r.maxTourHours) return null;
 
-  const revenue = chain.reduce((s, g) => s + Number(g.order.revenue_eur || 0), 0);
+  const revenue = chain.reduce((s, g) => s + g.rev, 0);
   const profit = revenue - ticket;
   const prefix = chain.length > 1 ? `${chain.length}er-Kette` : 'Einzelfahrt';
-  const route = [chain[0].order.pickup_city, ...chain.map(g => g.order.delivery_city)].join(' → ');
+  const route = [chain[0].pCity, ...chain.map(g => g.dCity)].join(' → ');
 
   return {
     tempId: chain.map(g => g.order.id).join('_'),
@@ -198,13 +222,24 @@ export function planTourChains(orders: RawOrder[], coords: Record<string, GeoPoi
   const geo: GeoOrder[] = [];
 
   for (const order of orders) {
-    const pk = geoKey(order.pickup_country, order.pickup_postal_code);
-    const dk = geoKey(order.delivery_country, order.delivery_postal_code);
+    const pCountry = field(order, 'pickup_country', 'Abholland') || 'DE';
+    const dCountry = field(order, 'delivery_country', 'Lieferland') || 'DE';
+    const pPlz = field(order, 'pickup_postal_code', 'Abholpostleitzahl', 'Abhol-PLZ');
+    const dPlz = field(order, 'delivery_postal_code', 'Lieferpostleitzahl', 'Liefer-PLZ');
+    const pCity = field(order, 'pickup_city', 'Abholort', 'Abholstadt');
+    const dCity = field(order, 'delivery_city', 'Lieferort', 'Lieferstadt', 'Zielort');
+    const pStart = field(order, 'pickup_window_start', 'Abholzeit', 'Abholung');
+    const dEnd = field(order, 'delivery_window_end', 'Lieferzeit', 'Lieferung');
+    const dist = Number(field(order, 'distance_km', 'Entfernung', 'Kilometer') || 0);
+    const rev = Number(field(order, 'revenue_eur', 'Umsatz', 'Preis', 'original_price') || 0);
+
+    const pk = geoKey(pCountry, pPlz);
+    const dk = geoKey(dCountry, dPlz);
     const pickup = pk ? coords[pk] : undefined;
     const delivery = dk ? coords[dk] : undefined;
     if (!pickup || !delivery) { skippedOrders.push(order); continue; }
-    const driveKm = Number(order.distance_km) > 0 ? Number(order.distance_km) : haversineKm(pickup, delivery) * r.roadFactor;
-    geo.push({ order, pickup, delivery, driveKm, driveMin: (driveKm / r.vehicleSpeedKmh) * 60 });
+    const driveKm = dist > 0 ? dist : haversineKm(pickup, delivery) * r.roadFactor;
+    geo.push({ order, pickup, delivery, driveKm, driveMin: (driveKm / r.vehicleSpeedKmh) * 60, pPlz, pCity, dPlz, dCity, pStart, dEnd, rev });
   }
 
   const tours: ChainTour[] = [];
