@@ -55,10 +55,11 @@ export interface ChainTour {
   endsAt: string;
 }
 
-function field(o: any, ...keys: string[]): string {
+function field(o: Record<string, unknown>, ...keys: string[]): string {
   for (const k of keys) {
-    if (o && o[k] !== undefined && o[k] !== null && String(o[k]).trim() !== '') {
-      return String(o[k]).trim();
+    const v = o?.[k];
+    if (v !== undefined && v !== null && String(v).trim() !== '') {
+      return String(v).trim();
     }
   }
   return '';
@@ -161,8 +162,9 @@ function scheduleChain(chain: GeoOrder[]): ChainTour | null {
     const deadline = g.dEnd ? new Date(g.dEnd).getTime() : Number.NaN;
     if (!Number.isNaN(deadline) && deadline > earliest && driveEnd > deadline + 240 * MIN) return null;
 
-    const make = field(g.order, 'vehicle_make', 'Marke', 'Fahrzeugmarke');
-    const model = field(g.order, 'vehicle_model', 'Modell', 'Fahrzeugmodell');
+    const raw = g.order as unknown as Record<string, unknown>;
+    const make = field(raw, 'vehicle_make', 'Marke', 'Fahrzeugmarke');
+    const model = field(raw, 'vehicle_model', 'Modell', 'Fahrzeugmodell');
     const vehicle = [make, model].filter(Boolean).join(' ');
     steps.push({
       kind: 'auftrag',
@@ -226,16 +228,17 @@ export function planTourChains(orders: RawOrder[], coords: Record<string, GeoPoi
   const geo: GeoOrder[] = [];
 
   for (const order of orders) {
-    const pCountry = field(order, 'pickup_country', 'Abholland') || 'DE';
-    const dCountry = field(order, 'delivery_country', 'Lieferland') || 'DE';
-    const pPlz = field(order, 'pickup_postal_code', 'Abholpostleitzahl', 'Abhol-PLZ');
-    const dPlz = field(order, 'delivery_postal_code', 'Lieferpostleitzahl', 'Liefer-PLZ');
-    const pCity = field(order, 'pickup_city', 'Abholort', 'Abholstadt');
-    const dCity = field(order, 'delivery_city', 'Lieferort', 'Lieferstadt', 'Zielort');
-    const pStart = field(order, 'pickup_window_start', 'Abholzeit', 'Abholung');
-    const dEnd = field(order, 'delivery_window_end', 'Lieferzeit', 'Lieferung');
-    const dist = Number(field(order, 'distance_km', 'Entfernung', 'Kilometer') || 0);
-    const rev = Number(field(order, 'revenue_eur', 'Umsatz', 'Preis', 'original_price') || 0);
+    const raw = order as unknown as Record<string, unknown>;
+    const pCountry = field(raw, 'pickup_country', 'Abholland') || 'DE';
+    const dCountry = field(raw, 'delivery_country', 'Lieferland') || 'DE';
+    const pPlz = field(raw, 'pickup_postal_code', 'Abholpostleitzahl', 'Abhol-PLZ');
+    const dPlz = field(raw, 'delivery_postal_code', 'Lieferpostleitzahl', 'Liefer-PLZ');
+    const pCity = field(raw, 'pickup_city', 'Abholort', 'Abholstadt');
+    const dCity = field(raw, 'delivery_city', 'Lieferort', 'Lieferstadt', 'Zielort');
+    const pStart = field(raw, 'pickup_window_start', 'Abholzeit', 'Abholung');
+    const dEnd = field(raw, 'delivery_window_end', 'Lieferzeit', 'Lieferung');
+    const dist = Number(field(raw, 'distance_km', 'Entfernung', 'Kilometer') || 0);
+    const rev = Number(field(raw, 'revenue_eur', 'Umsatz', 'Preis', 'original_price') || 0);
 
     const pk = geoKey(pCountry, pPlz);
     const dk = geoKey(dCountry, dPlz);
