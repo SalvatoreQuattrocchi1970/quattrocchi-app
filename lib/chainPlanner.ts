@@ -131,7 +131,7 @@ function scheduleChain(chain: GeoOrder[]): ChainTour | null {
     const driveStart = clock + r.handoverBufferMin * MIN;
     const driveEnd = driveStart + g.driveMin * MIN;
     const deadline = new Date(g.order.delivery_window_end).getTime();
-    if (!Number.isNaN(deadline) && deadline > earliest && driveEnd > deadline) return null;
+    if (!Number.isNaN(deadline) && deadline > earliest && driveEnd > deadline + 120 * MIN) return null;
 
     const vehicle = [g.order.vehicle_make, g.order.vehicle_model].filter(Boolean).join(' ');
     steps.push({
