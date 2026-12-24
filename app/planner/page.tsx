@@ -35,9 +35,9 @@ export default function PlannerPage() {
     setMsg(null);
     try {
       const keys = new Set<string>();
-      orders.forEach(o => {
-        const p = geoKey(o.pickup_country, o.pickup_postal_code);
-        const d = geoKey(o.delivery_country, o.delivery_postal_code);
+      orders.forEach((o: any) => {
+        const p = geoKey(o.pickup_country || o.Abholland || 'DE', o.pickup_postal_code || o.Abholpostleitzahl);
+        const d = geoKey(o.delivery_country || o.Lieferland || 'DE', o.delivery_postal_code || o.Lieferpostleitzahl);
         if (p) keys.add(p);
         if (d) keys.add(d);
       });
@@ -51,6 +51,13 @@ export default function PlannerPage() {
       setTours(result.tours);
       setSkipped(result.skippedOrders);
       setCalculated(true);
+      if (result.tours.length === 0) {
+        const first: any = orders[0] || {};
+        setMsg({
+          type: 'error',
+          text: `Diagnose: Gesuchte PLZ=[${[...keys].join(', ')}] | Gefunden=[${Object.keys(coords).join(', ')}] | Start=${first.pickup_window_start || first.Abholzeit || 'leer'} | Ziel=${first.delivery_window_end || first.Lieferzeit || 'leer'}`,
+        });
+      }
     } catch (e) {
       setMsg({ type: 'error', text: e instanceof Error ? e.message : 'Berechnung fehlgeschlagen.' });
     } finally {
@@ -134,7 +141,7 @@ export default function PlannerPage() {
             <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
             <p className="leading-relaxed">
               {skipped.length} Auftrag/Aufträge ohne gültige PLZ wurden nicht eingeplant:{' '}
-              {skipped.map(o => `${o.pickup_postal_code || '?'} ${o.pickup_city} → ${o.delivery_postal_code || '?'} ${o.delivery_city}`).join('; ')}
+              {skipped.map((o: any) => `${o.pickup_postal_code || o.Abholpostleitzahl || '?'} ${o.pickup_city || o.Abholort || ''} → ${o.delivery_postal_code || o.Lieferpostleitzahl || '?'} ${o.delivery_city || o.Lieferort || ''}`).join('; ')}
             </p>
           </div>
         )}
@@ -163,3 +170,4 @@ export default function PlannerPage() {
     </div>
   );
 }
+
