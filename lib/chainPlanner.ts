@@ -1,260 +1,165 @@
+'use client';
+import React, { useState, useEffect } from 'react';
+import { supabase } from '@/lib/supabaseClient';
 import type { RawOrder } from '@/lib/tourOptimizer';
+import { BASE, PLANNER_RULES, geoKey, planTourChains, type ChainTour, type GeoPoint } from '@/lib/chainPlanner';
+import { TourCard } from '@/components/planner/tour-card';
+import { Sparkles, ArrowLeft, MapPin, AlertTriangle } from 'lucide-react';
+import Link from 'next/link';
 
-export interface GeoPoint { lat: number; lon: number }
+type Driver = { id: string; first_name: string | null; last_name: string | null };
 
-export const BASE = {
-  label: '12526 Berlin-Bohnsdorf',
-  postalCode: '12526',
-  city: 'Berlin-Bohnsdorf',
-  point: { lat: 52.3935, lon: 13.5555 } as GeoPoint,
-};
+export default function PlannerPage() {
+  const [orders, setOrders] = useState<RawOrder[]>([]);
+  const [tours, setTours] = useState<ChainTour[]>([]);
+  const [skipped, setSkipped] = useState<RawOrder[]>([]);
+  const [drivers, setDrivers] = useState<Driver[]>([]);
+  const [selDriver, setSelDriver] = useState<Record<string, string>>({});
+  const [calculating, setCalculating] = useState(false);
+  const [calculated, setCalculated] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
 
-export const PLANNER_RULES = {
-  maxConnectionTransferMin: 60,
-  handoverBufferMin: 30,
-  longDistanceThresholdKm: 100,
-  longDistanceEurPerKm: 0.18,
-  roadFactor: 1.3,
-  vehicleSpeedKmh: 75,
-  regionalSpeedKmh: 45,
-  regionalOverheadMin: 15,
-  longDistanceSpeedKmh: 90,
-  longDistanceOverheadMin: 30,
-  maxTourHours: 72,
-  maxChainLength: 3,
-  maxResults: 40,
-};
-
-export type StepKind = 'hin' | 'auftrag' | 'transfer' | 'rueck' | 'warten';
-export type TravelMode = 'Nahverkehr' | 'Fernverkehr' | 'Überführung' | 'Wartezeit';
-
-export interface TourStep {
-  kind: StepKind;
-  mode: TravelMode;
-  label: string;
-  start: string;
-  end: string;
-  km: number;
-  costEur: number;
-  order?: RawOrder;
-}
-
-export interface ChainTour {
-  tempId: string;
-  title: string;
-  orders: RawOrder[];
-  steps: TourStep[];
-  revenueEur: number;
-  ticketCostEur: number;
-  netProfitEur: number;
-  durationHours: number;
-  hourlyWageEur: number;
-  vehicleKm: number;
-  transitKm: number;
-  startsAt: string;
-  endsAt: string;
-}
-
-function field(o: any, ...keys: string[]): string {
-  for (const k of keys) {
-    if (o && o[k] !== undefined && o[k] !== null && String(o[k]).trim() !== '') {
-      return String(o[k]).trim();
-    }
+  useEffect(() => { loadData(); }, []);
+  async function loadData() {
+    const [oRes, dRes] = await Promise.all([
+      supabase.from('orders').select('*').eq('status', 'new'),
+      supabase.from('profiles').select('id, first_name, last_name').eq('role', 'driver').eq('status', 'approved'),
+    ]);
+    if (oRes.data) setOrders(oRes.data as RawOrder[]);
+    if (dRes.data) setDrivers(dRes.data as Driver[]);
   }
-  return '';
-}
 
-export function normalizeCountry(country: string | null | undefined, postalCode: string): string {
-  const c = (country || '').trim().toLowerCase();
-  if (['ch', 'che', 'schweiz', 'switzerland', 'suisse', 'svizzera'].includes(c)) return 'CH';
-  if (['at', 'aut', 'österreich', 'oesterreich', 'austria'].includes(c)) return 'AT';
-  if (['de', 'deu', 'deutschland', 'germany'].includes(c)) return 'DE';
-  if (/^[a-z]{2}$/.test(c)) return c.toUpperCase();
-  return /^\d{4}$/.test(postalCode.trim()) ? 'CH' : 'DE';
-}
-
-export function geoKey(country: string | null | undefined, postalCode: string | null | undefined): string | null {
-  const plz = (postalCode || '').trim().replace(/\s+/g, '');
-  if (!/^\d{4,5}$/.test(plz) || /^0+$/.test(plz)) return null;
-  return `${normalizeCountry(country, plz)}-${plz}`;
-}
-
-function haversineKm(a: GeoPoint, b: GeoPoint): number {
-  const R = 6371;
-  const rad = (d: number) => (d * Math.PI) / 180;
-  const dLat = rad(b.lat - a.lat);
-  const dLon = rad(b.lon - a.lon);
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLon / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(h));
-}
-
-interface Transit { km: number; minutes: number; costEur: number; mode: TravelMode }
-
-export function estimateTransit(a: GeoPoint, b: GeoPoint): Transit {
-  const r = PLANNER_RULES;
-  const km = haversineKm(a, b) * r.roadFactor;
-  if (km < 3) return { km, minutes: 15, costEur: 0, mode: 'Nahverkehr' };
-  if (km <= r.longDistanceThresholdKm) {
-    return { km, minutes: r.regionalOverheadMin + (km / r.regionalSpeedKmh) * 60, costEur: 0, mode: 'Nahverkehr' };
-  }
-  return {
-    km,
-    minutes: r.longDistanceOverheadMin + (km / r.longDistanceSpeedKmh) * 60,
-    costEur: km * r.longDistanceEurPerKm,
-    mode: 'Fernverkehr',
-  };
-}
-
-interface GeoOrder {
-  order: RawOrder;
-  pickup: GeoPoint;
-  delivery: GeoPoint;
-  driveKm: number;
-  driveMin: number;
-  pPlz: string;
-  pCity: string;
-  dPlz: string;
-  dCity: string;
-  pStart: string;
-  dEnd: string;
-  rev: number;
-}
-
-const MIN = 60_000;
-const round2 = (n: number) => Math.round(n * 100) / 100;
-const iso = (t: number) => new Date(t).toISOString();
-
-function scheduleChain(chain: GeoOrder[]): ChainTour | null {
-  const r = PLANNER_RULES;
-  const steps: TourStep[] = [];
-  let ticket = 0;
-  let transitKm = 0;
-  let vehicleKm = 0;
-
-  const firstPickupAt = new Date(chain[0].pStart).getTime();
-  if (Number.isNaN(firstPickupAt)) return null;
-
-  const hin = estimateTransit(BASE.point, chain[0].pickup);
-  const tourStart = firstPickupAt - hin.minutes * MIN;
-  steps.push({ kind: 'hin', mode: hin.mode, label: `${BASE.label} → ${chain[0].pPlz} ${chain[0].pCity}`, start: iso(tourStart), end: iso(firstPickupAt), km: round2(hin.km), costEur: round2(hin.costEur) });
-  ticket += hin.costEur;
-  transitKm += hin.km;
-
-  let clock = firstPickupAt;
-  for (let i = 0; i < chain.length; i++) {
-    const g = chain[i];
-    const earliest = new Date(g.pStart).getTime();
-    if (Number.isNaN(earliest)) return null;
-    if (clock < earliest) {
-      steps.push({ kind: 'warten', mode: 'Wartezeit', label: `Warten in ${g.pCity} bis Abholfenster`, start: iso(clock), end: iso(earliest), km: 0, costEur: 0 });
-      clock = earliest;
-    }
-
-    const driveStart = clock + r.handoverBufferMin * MIN;
-    const driveEnd = driveStart + g.driveMin * MIN;
-    const deadline = g.dEnd ? new Date(g.dEnd).getTime() : Number.NaN;
-    if (!Number.isNaN(deadline) && deadline > earliest && driveEnd > deadline + 120 * MIN) return null;
-
-    const make = field(g.order, 'vehicle_make', 'Marke', 'Fahrzeugmarke');
-    const model = field(g.order, 'vehicle_model', 'Modell', 'Fahrzeugmodell');
-    const vehicle = [make, model].filter(Boolean).join(' ');
-    steps.push({
-      kind: 'auftrag',
-      mode: 'Überführung',
-      label: `Auftrag ${i + 1}${vehicle ? ` (${vehicle})` : ''}: ${g.pPlz} ${g.pCity} → ${g.dPlz} ${g.dCity}`,
-      start: iso(clock),
-      end: iso(driveEnd + r.handoverBufferMin * MIN),
-      km: round2(g.driveKm),
-      costEur: 0,
-      order: g.order,
-    });
-    vehicleKm += g.driveKm;
-    clock = driveEnd + r.handoverBufferMin * MIN;
-
-    const next = chain[i + 1];
-    if (next) {
-      const t = estimateTransit(g.delivery, next.pickup);
-      if (t.minutes > r.maxConnectionTransferMin) return null;
-      steps.push({ kind: 'transfer', mode: t.mode, label: `Transfer ${g.dCity} → ${next.pCity}`, start: iso(clock), end: iso(clock + t.minutes * MIN), km: round2(t.km), costEur: round2(t.costEur) });
-      ticket += t.costEur;
-      transitKm += t.km;
-      clock += t.minutes * MIN;
+  async function runPlanner() {
+    setCalculating(true);
+    setMsg(null);
+    try {
+      const keys = new Set<string>();
+      orders.forEach((o: any) => {
+        const p = geoKey(o.pickup_country || o.Abholland || 'DE', o.pickup_postal_code || o.Abholpostleitzahl);
+        const d = geoKey(o.delivery_country || o.Lieferland || 'DE', o.delivery_postal_code || o.Lieferpostleitzahl);
+        if (p) keys.add(p);
+        if (d) keys.add(d);
+      });
+      let coords: Record<string, GeoPoint> = {};
+      if (keys.size > 0) {
+        const res = await fetch(`/api/geocode?keys=${encodeURIComponent([...keys].join(','))}`);
+        if (!res.ok) throw new Error('PLZ-Koordinaten konnten nicht geladen werden.');
+        coords = (await res.json()).coords || {};
+      }
+      const result = planTourChains(orders, coords);
+      setTours(result.tours);
+      setSkipped(result.skippedOrders);
+      setCalculated(true);
+    } catch (e) {
+      setMsg({ type: 'error', text: e instanceof Error ? e.message : 'Berechnung fehlgeschlagen.' });
+    } finally {
+      setCalculating(false);
     }
   }
 
-  const last = chain[chain.length - 1];
-  const rueck = estimateTransit(last.delivery, BASE.point);
-  const tourEnd = clock + rueck.minutes * MIN;
-  steps.push({ kind: 'rueck', mode: rueck.mode, label: `${last.dPlz} ${last.dCity} → ${BASE.label}`, start: iso(clock), end: iso(tourEnd), km: round2(rueck.km), costEur: round2(rueck.costEur) });
-  ticket += rueck.costEur;
-  transitKm += rueck.km;
-
-  const hours = (tourEnd - tourStart) / (60 * MIN);
-  if (hours <= 0 || hours > r.maxTourHours) return null;
-
-  const revenue = chain.reduce((s, g) => s + g.rev, 0);
-  const profit = revenue - ticket;
-  const prefix = chain.length > 1 ? `${chain.length}er-Kette` : 'Einzelfahrt';
-  const route = [chain[0].pCity, ...chain.map(g => g.dCity)].join(' → ');
-
-  return {
-    tempId: chain.map(g => g.order.id).join('_'),
-    title: `${prefix}: ${route}`,
-    orders: chain.map(g => g.order),
-    steps,
-    revenueEur: round2(revenue),
-    ticketCostEur: round2(ticket),
-    netProfitEur: round2(profit),
-    durationHours: round2(hours),
-    hourlyWageEur: round2(profit / hours),
-    vehicleKm: Math.round(vehicleKm),
-    transitKm: Math.round(transitKm),
-    startsAt: iso(tourStart),
-    endsAt: iso(tourEnd),
-  };
-}
-
-export interface PlanResult { tours: ChainTour[]; skippedOrders: RawOrder[] }
-
-export function planTourChains(orders: RawOrder[], coords: Record<string, GeoPoint>): PlanResult {
-  const r = PLANNER_RULES;
-  const skippedOrders: RawOrder[] = [];
-  const geo: GeoOrder[] = [];
-
-  for (const order of orders) {
-    const pCountry = field(order, 'pickup_country', 'Abholland') || 'DE';
-    const dCountry = field(order, 'delivery_country', 'Lieferland') || 'DE';
-    const pPlz = field(order, 'pickup_postal_code', 'Abholpostleitzahl', 'Abhol-PLZ');
-    const dPlz = field(order, 'delivery_postal_code', 'Lieferpostleitzahl', 'Liefer-PLZ');
-    const pCity = field(order, 'pickup_city', 'Abholort', 'Abholstadt');
-    const dCity = field(order, 'delivery_city', 'Lieferort', 'Lieferstadt', 'Zielort');
-    const pStart = field(order, 'pickup_window_start', 'Abholzeit', 'Abholung');
-    const dEnd = field(order, 'delivery_window_end', 'Lieferzeit', 'Lieferung');
-    const dist = Number(field(order, 'distance_km', 'Entfernung', 'Kilometer') || 0);
-    const rev = Number(field(order, 'revenue_eur', 'Umsatz', 'Preis', 'original_price') || 0);
-
-    const pk = geoKey(pCountry, pPlz);
-    const dk = geoKey(dCountry, dPlz);
-    const pickup = pk ? coords[pk] : undefined;
-    const delivery = dk ? coords[dk] : undefined;
-    if (!pickup || !delivery) { skippedOrders.push(order); continue; }
-    const driveKm = dist > 0 ? dist : haversineKm(pickup, delivery) * r.roadFactor;
-    geo.push({ order, pickup, delivery, driveKm, driveMin: (driveKm / r.vehicleSpeedKmh) * 60, pPlz, pCity, dPlz, dCity, pStart, dEnd, rev });
+  async function approveTour(t: ChainTour) {
+    setBusyId(t.tempId);
+    setMsg(null);
+    const dId = selDriver[t.tempId] || null;
+    const { data: created, error } = await supabase.from('tours').insert([{
+      title: t.title,
+      status: dId ? 'assigned' : 'offered',
+      assigned_driver_id: dId,
+      total_distance_km: t.vehicleKm + t.transitKm,
+      empty_distance_km: t.transitKm,
+      total_revenue_eur: t.revenueEur,
+      estimated_costs_eur: t.ticketCostEur,
+      driver_payout_amount: t.netProfitEur,
+      driver_payout_currency: 'EUR',
+      net_profit_eur: t.netProfitEur,
+      approved_by_admin_at: new Date().toISOString(),
+    }]).select().single();
+    if (error || !created) {
+      setBusyId(null);
+      setMsg({ type: 'error', text: 'Tour konnte nicht gespeichert werden: ' + (error?.message || 'unbekannter Fehler') });
+      return;
+    }
+    const orderSteps = t.steps.filter(s => s.kind === 'auftrag' && s.order);
+    await supabase.from('tour_steps').insert(orderSteps.map((s, i) => ({
+      tour_id: created.id,
+      order_id: s.order!.id,
+      step_sequence: i + 1,
+      description: s.label,
+      planned_start: s.start,
+      planned_end: s.end,
+    })));
+    const ids = t.orders.map(o => o.id);
+    await supabase.from('orders').update({ status: 'planned' }).in('id', ids);
+    setTours(list => list.filter(x => !x.orders.some(o => ids.includes(o.id))));
+    setOrders(list => list.filter(o => !ids.includes(o.id)));
+    setBusyId(null);
+    setMsg({ type: 'ok', text: 'Tour freigegeben und an Fahrer übermittelt.' });
   }
 
-  const tours: ChainTour[] = [];
-  const extend = (chain: GeoOrder[]) => {
-    const tour = scheduleChain(chain);
-    if (!tour) return;
-    tours.push(tour);
-    if (chain.length >= r.maxChainLength) return;
-    for (const next of geo) {
-      if (chain.includes(next)) continue;
-      extend([...chain, next]);
-    }
-  };
-  for (const g of geo) extend([g]);
+  return (
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 p-6">
+      <div className="max-w-6xl mx-auto flex flex-col gap-6">
+        <header className="flex flex-wrap justify-between items-center gap-4">
+          <div className="flex items-center gap-3">
+            <Link href="/" className="p-2 rounded-lg bg-zinc-800 text-amber-400" aria-label="Zurück zur Übersicht"><ArrowLeft className="w-5 h-5" /></Link>
+            <div className="flex flex-col">
+              <h1 className="text-2xl font-extrabold text-white">KI-Planer · Touren optimieren</h1>
+              <p className="text-xs text-zinc-400 flex items-center gap-1"><MapPin className="w-3 h-3" aria-hidden="true" /> Start &amp; Ziel: {BASE.label} (BER)</p>
+            </div>
+          </div>
+          <button onClick={runPlanner} disabled={calculating} className="bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-zinc-950 font-extrabold px-5 py-2.5 rounded-xl flex items-center gap-2 text-sm cursor-pointer">
+            <Sparkles className="w-4 h-4" aria-hidden="true" /> {calculating ? 'Berechne…' : `Touren berechnen (${orders.length} Aufträge)`}
+          </button>
+        </header>
 
-  tours.sort((a, b) => b.hourlyWageEur - a.hourlyWageEur);
-  return { tours: tours.slice(0, r.maxResults), skippedOrders };
+        <section aria-label="Planungsregeln" className="flex flex-wrap gap-2 text-xs">
+          {[
+            `Anschluss max. ${PLANNER_RULES.maxConnectionTransferMin} min ÖPNV/Bahn`,
+            `${PLANNER_RULES.handoverBufferMin} min Puffer je Übernahme/Übergabe`,
+            'Nahverkehr 0,00 € (Deutschlandticket)',
+            `Fernverkehr ab ${PLANNER_RULES.longDistanceThresholdKm} km: ${PLANNER_RULES.longDistanceEurPerKm.toFixed(2).replace('.', ',')} €/km (BahnCard 50)`,
+            `Ketten aus 1 – ${PLANNER_RULES.maxChainLength} Aufträgen`,
+          ].map(rule => (
+            <span key={rule} className="px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300">{rule}</span>
+          ))}
+        </section>
+
+        {msg && (
+          <div role="status" className={`p-3 rounded-xl text-sm border ${msg.type === 'ok' ? 'bg-emerald-950 border-emerald-600 text-emerald-300' : 'bg-red-950 border-red-600 text-red-300'}`}>{msg.text}</div>
+        )}
+
+        {skipped.length > 0 && (
+          <div className="flex gap-2 p-3 rounded-xl text-sm bg-zinc-900 border border-amber-400/40 text-zinc-300">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <p className="leading-relaxed">
+              {skipped.length} Auftrag/Aufträge ohne gültige PLZ wurden nicht eingeplant:{' '}
+              {skipped.map((o: any) => `${o.pickup_postal_code || o.Abholpostleitzahl || '?'} ${o.pickup_city || o.Abholort || ''} → ${o.delivery_postal_code || o.Lieferpostleitzahl || '?'} ${o.delivery_city || o.Lieferort || ''}`).join('; ')}
+            </p>
+          </div>
+        )}
+
+        {calculated && tours.length === 0 && (
+          <p className="p-8 text-center text-sm text-zinc-400 bg-zinc-900 border border-zinc-800 rounded-2xl">
+            Keine machbare Tour gefunden. Prüfe Abhol- und Lieferzeiten der offenen Aufträge.
+          </p>
+        )}
+
+        <div className="flex flex-col gap-4">
+          {tours.map((t, i) => (
+            <TourCard
+              key={t.tempId}
+              tour={t}
+              rank={i + 1}
+              drivers={drivers}
+              selectedDriver={selDriver[t.tempId] || ''}
+              onSelectDriver={id => setSelDriver(s => ({ ...s, [t.tempId]: id }))}
+              onApprove={() => approveTour(t)}
+              busy={busyId === t.tempId}
+            />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
 }
