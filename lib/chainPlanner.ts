@@ -265,3 +265,4 @@ export function planTourChains(orders: RawOrder[], coords: Record<string, GeoPoi
   tours.sort((a, b) => b.hourlyWageEur - a.hourlyWageEur);
   return { tours: tours.slice(0, r.maxResults), skippedOrders };
 }
+
