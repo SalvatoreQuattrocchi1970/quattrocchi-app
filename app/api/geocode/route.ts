@@ -4,6 +4,7 @@ type Point = { lat: number; lon: number };
 
 const cache = new Map<string, Point | null>([
   ['DE-12526', { lat: 52.3935, lon: 13.5555 }],
+  ['DE-04109', { lat: 51.3397, lon: 12.3731 }],
 ]);
 const KEY_PATTERN = /^[A-Z]{2}-\d{4,5}$/;
 const MAX_KEYS = 200;
@@ -13,15 +14,12 @@ async function lookup(key: string): Promise<Point | null> {
   const [country, plz] = key.split('-');
 
   try {
-    // 1. Primär: OpenStreetMap Nominatim (sehr zuverlässig für DE, AT, CH)
-    const nomRes = await fetch(
-      `https://openstreetmap.org{encodeURIComponent(plz)}&countrycodes=${country.toLowerCase()}&format=json&limit=1`,
-      {
-        headers: { 'User-Agent': 'QuattrocchiTourenplaner/1.0' },
-        next: { revalidate: 60 * 60 * 24 * 30 },
-        signal: AbortSignal.timeout(6000),
-      }
-    );
+    const url = 'https://openstreetmap.org' + encodeURIComponent(plz) + '&countrycodes=' + country.toLowerCase() + '&format=json&limit=1';
+    const nomRes = await fetch(url, {
+      headers: { 'User-Agent': 'QuattrocchiTourenplaner/1.0' },
+      next: { revalidate: 60 * 60 * 24 * 30 },
+      signal: AbortSignal.timeout(6000),
+    });
     if (nomRes.ok) {
       const nomData = await nomRes.json();
       const first = nomData?.[0];
@@ -36,8 +34,8 @@ async function lookup(key: string): Promise<Point | null> {
   }
 
   try {
-    // 2. Fallback: Zippopotam
-    const res = await fetch(`https://api.zippopotam.us/${country.toLowerCase()}/${plz}`, {
+    const zipUrl = 'https://zippopotam.us' + country.toLowerCase() + '/' + plz;
+    const res = await fetch(zipUrl, {
       next: { revalidate: 60 * 60 * 24 * 30 },
       signal: AbortSignal.timeout(5000),
     });
@@ -65,3 +63,4 @@ export async function GET(request: Request) {
   }
   return NextResponse.json({ coords: result });
 }
+
