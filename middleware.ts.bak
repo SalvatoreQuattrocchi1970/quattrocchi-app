@@ -1,0 +1,26 @@
+import { NextResponse, type NextRequest } from 'next/server';
+import { createServerClient } from '@supabase/ssr';
+const ADMIN_ROUTES = ['/', '/orders', '/planner', '/drivers'];
+export async function middleware(request: NextRequest) {
+  let response = NextResponse.next({ request: { headers: request.headers } });
+  const supabase = createServerClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
+    cookies: {
+      getAll() { return request.cookies.getAll(); },
+      setAll(cookiesToSet) {
+        cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
+        response = NextResponse.next({ request });
+        cookiesToSet.forEach(({ name, value, options }) => response.cookies.set(name, value, options));
+      },
+    },
+  });
+  const pathname = request.nextUrl.pathname;
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) { if (pathname !== '/login') return NextResponse.redirect(new URL('/login', request.url)); return response; }
+  const { data: profile } = await supabase.from('profiles').select('role, status').eq('id', user.id).single();
+  if (!profile || profile.status !== 'approved') { if (pathname !== '/login') return NextResponse.redirect(new URL('/login', request.url)); return response; }
+  if (pathname === '/login') return NextResponse.redirect(new URL(profile.role === 'admin' ? '/' : '/driver', request.url));
+  const isAdminRoute = ADMIN_ROUTES.some((r) => pathname === r || (r !== '/' && pathname.startsWith(r)));
+  if (profile.role !== 'admin' && isAdminRoute) return NextResponse.redirect(new URL('/driver', request.url));
+  return response;
+}
+export const config = { matcher: ['/((?!_next/static|_next/image|favicon.ico|manifest.json|icon-192.png|icon-512.png|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)'] };
